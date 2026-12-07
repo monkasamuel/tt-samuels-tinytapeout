@@ -29,7 +29,7 @@ Every `STEP_DIV` (default 16) PWM periods, the duty steps by ±1 according to th
 | 5    | FAULT     | off                                                     | only reset or toggling enable        |
 
 FAULT is entered from PRECHARGE/CC/CV on over-temperature, battery removal, or a stage timeout
-(defaults: 15 min precharge, 3 h CC, 2 h CV), and from IDLE on over-temperature.
+(defaults: 15 min precharge, 3 h CC, 2 h CV), and from IDLE on over-temperature while the adapter is present.
 Pulling enable low returns to IDLE from any state. Unplugging the adapter (`uio[0]` low) returns to IDLE
 from any state except FAULT, which stays latched.
 
@@ -42,7 +42,8 @@ gate delay of the adapter pin going low, so the battery takes over again at once
 ## How to test
 
 1. Reset the chip with a 10 MHz clock running. `uo[6:4]` should read 0 (IDLE) and all LEDs are off.
-2. Drive the inputs from switches (or comparators): set `ui[0]` (present) and `ui[6]` (enable).
+2. Drive the inputs from switches (or comparators): set `uio[0]` (adapter present), `ui[0]` (battery present)
+   and `ui[6]` (enable). Without `uio[0]` the chip stays in IDLE.
    With `ui[1]` low the chip enters PRECHARGE (state 1, charging LED on) and PWM pulses appear on `uo[0]`.
 3. Set `ui[1]` → CC (state 2). Set `ui[3]` and watch the PWM duty shrink; clear it and the duty grows.
 4. Set `ui[2]` → CV (state 3). Set `ui[4]` and hold it → DONE after ~2 ms (state 4, done LED, PWM stops).
