@@ -29,7 +29,7 @@ Every `STEP_DIV` (default 16) PWM periods, the duty steps by ±1 according to th
 | 5    | FAULT     | off                                                     | only reset or toggling enable        |
 
 FAULT is entered from PRECHARGE/CC/CV on over-temperature, battery removal, or a stage timeout
-(defaults: 30 min precharge, 2 h CC, 2 h CV), and from IDLE on over-temperature.
+(defaults: 15 min precharge, 3 h CC, 2 h CV), and from IDLE on over-temperature.
 Pulling enable low returns to IDLE from any state. Unplugging the adapter (`uio[0]` low) returns to IDLE
 from any state except FAULT, which stays latched.
 
@@ -56,6 +56,8 @@ In simulation (`make -C test`) a cocotb battery model runs the full charge cycle
 ## External hardware
 
 - Comparators for battery voltage (3.0 V, 4.1 V recharge, 4.2 V), charge current (CC target, C/10) and temperature.
+  The design is sized for a **0.6C** charge (e.g. 600 mA for a 1000 mAh cell): set the `ui[3]` threshold there.
+  The 3 h CC timeout leaves about 2x margin at 0.6C; don't go much below 0.5C or a healthy cell may time out.
   If you don't want automatic recharge, tie `ui[7]` low.
 - Buck converter (or similar) with a gate driver taking the PWM on `uo[0]`
 - Three LEDs (charging, done, fault)

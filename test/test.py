@@ -70,7 +70,7 @@ class Battery:
     """
 
     I_MAX = 2.0    # A at 100 % duty
-    I_CC = 1.0     # CC target (1C)
+    I_CC = 0.6     # CC target (0.6C)
     I_TERM = 0.1   # termination (C/10)
     V_RECH = 4.1   # recharge threshold
     R = 0.3        # ohm internal resistance

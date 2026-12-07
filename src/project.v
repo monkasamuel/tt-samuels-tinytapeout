@@ -21,8 +21,8 @@ module tt_um_monkasamuel_charger #(
     parameter [3:0] FILT_STEPS = 4'd4,
     // Stage timeouts, counted in PWM periods (25.6 us each at 10 MHz).
     parameter TMR_W = 29,
-    parameter [TMR_W-1:0] PRE_TIMEOUT = 29'd70_312_500,   // 30 min
-    parameter [TMR_W-1:0] CC_TIMEOUT  = 29'd281_250_000,  // 2 h
+    parameter [TMR_W-1:0] PRE_TIMEOUT = 29'd35_156_250,   // 15 min
+    parameter [TMR_W-1:0] CC_TIMEOUT  = 29'd421_875_000,  // 3 h (sized for a 0.6C charge)
     parameter [TMR_W-1:0] CV_TIMEOUT  = 29'd281_250_000   // 2 h
 ) (
     input  wire [7:0] ui_in,    // Dedicated inputs
