@@ -16,6 +16,9 @@ module tt_um_monkasamuel_charger #(
     parameter STEP_DIV = 16,
     // Highest duty allowed in PRECHARGE (32/256 = 12.5 %).
     parameter [7:0] PRE_DUTY = 8'd32,
+    // i_term / v_rech must stay high for this many whole duty-step intervals in a row
+    // before they count (filters comparator glitches from switching ripple). Range 1..15.
+    parameter [3:0] FILT_STEPS = 4'd4,
     // Stage timeouts, counted in PWM periods (25.6 us each at 10 MHz).
     parameter TMR_W = 29,
     parameter [TMR_W-1:0] PRE_TIMEOUT = 29'd70_312_500,   // 30 min
@@ -35,13 +38,13 @@ module tt_um_monkasamuel_charger #(
   // ---------------------------------------------------------------------------
   // 1. Two-flop synchronisers for the asynchronous comparator inputs
   // ---------------------------------------------------------------------------
-  reg [6:0] sync1, sync2;
+  reg [7:0] sync1, sync2;
   always @(posedge clk) begin
     if (!rst_n) begin
-      sync1 <= 7'd0;
-      sync2 <= 7'd0;
+      sync1 <= 8'd0;
+      sync2 <= 8'd0;
     end else begin
-      sync1 <= ui_in[6:0];
+      sync1 <= ui_in;
       sync2 <= sync1;
     end
   end
@@ -53,6 +56,20 @@ module tt_um_monkasamuel_charger #(
   wire i_term      = sync2[4];  // current below termination level (~C/10)
   wire over_temp   = sync2[5];  // over-temperature
   wire enable      = sync2[6];  // charger enable
+  wire v_rech      = sync2[7];  // V below recharge threshold (~4.1 V); tie low to disable
+
+  // Adapter (input power) detect on uio[0], same 2-flop synchroniser.
+  reg adp1, adp2;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      adp1 <= 1'b0;
+      adp2 <= 1'b0;
+    end else begin
+      adp1 <= uio_in[0];
+      adp2 <= adp1;
+    end
+  end
+  wire adapter = adp2;
 
   // ---------------------------------------------------------------------------
   // 2. Timebase: prescaler -> 8-bit PWM counter -> duty-step counter
@@ -88,7 +105,35 @@ module tt_um_monkasamuel_charger #(
                    S_FAULT = 3'd5;
 
   reg [2:0] state, next_state;
-  wire charging = (state == S_PRE) || (state == S_CC) || (state == S_CV);
+  wire charging     = (state == S_PRE) || (state == S_CC) || (state == S_CV);
+  wire state_change = (next_state != state);
+
+  // Glitch filters for the inputs that end (i_term) or restart (v_rech) a charge.
+  // *_clean: input has been high on every clock since the last step_tick.
+  // *_cnt:   number of consecutive clean step intervals (saturates at FILT_STEPS).
+  // Both restart on every state change so only time spent in the current state counts.
+  reg       term_clean, rech_clean;
+  reg [3:0] term_cnt,   rech_cnt;
+  always @(posedge clk) begin
+    if (!rst_n || state_change) begin
+      term_clean <= 1'b0;
+      rech_clean <= 1'b0;
+      term_cnt   <= 4'd0;
+      rech_cnt   <= 4'd0;
+    end else if (step_tick) begin
+      term_clean <= 1'b1;
+      rech_clean <= 1'b1;
+      if (!(term_clean && i_term))  term_cnt <= 4'd0;
+      else if (term_cnt != FILT_STEPS) term_cnt <= term_cnt + 4'd1;
+      if (!(rech_clean && v_rech))  rech_cnt <= 4'd0;
+      else if (rech_cnt != FILT_STEPS) rech_cnt <= rech_cnt + 4'd1;
+    end else begin
+      if (!i_term) term_clean <= 1'b0;
+      if (!v_rech) rech_clean <= 1'b0;
+    end
+  end
+  wire term_ok = (term_cnt == FILT_STEPS);  // current really is below C/10
+  wire rech_ok = (rech_cnt == FILT_STEPS);  // cell really has sagged below ~4.1 V
 
   // Per-stage safety timer: restarts at every state change.
   reg [TMR_W-1:0] stage_tmr;
@@ -109,6 +154,8 @@ module tt_um_monkasamuel_charger #(
     next_state = state;
     if (!enable) begin
       next_state = S_IDLE;  // disabling always returns to IDLE (this also clears FAULT)
+    end else if (!adapter && state != S_FAULT) begin
+      next_state = S_IDLE;  // no input power: nothing to charge from (FAULT stays latched)
     end else begin
       case (state)
         S_IDLE:
@@ -122,9 +169,11 @@ module tt_um_monkasamuel_charger #(
           else if (v_full)      next_state = S_CV;
         S_CV:
           if (charge_fault)     next_state = S_FAULT;
-          else if (i_term)      next_state = S_DONE;
+          else if (term_ok)     next_state = S_DONE;
         S_DONE:
           if (!bat_present)     next_state = S_IDLE;  // battery taken out: ready for the next one
+          else if (rech_ok && !over_temp)             // cell sagged: top it up (not while hot)
+                                next_state = v_pre ? S_CC : S_PRE;
         S_FAULT:
           next_state = S_FAULT;  // latched until enable is toggled or reset
         default:
@@ -139,7 +188,7 @@ module tt_um_monkasamuel_charger #(
   end
 
   always @(posedge clk) begin
-    if (!rst_n || (next_state != state))
+    if (!rst_n || state_change)
       stage_tmr <= {TMR_W{1'b0}};
     else if (charging && period_end && !timeout)
       stage_tmr <= stage_tmr + 1'b1;
@@ -181,19 +230,35 @@ module tt_um_monkasamuel_charger #(
   end
 
   // ---------------------------------------------------------------------------
-  // 6. Outputs
+  // 6. Power-path bypass
+  // ---------------------------------------------------------------------------
+  // While the adapter is present and we are not charging (IDLE, DONE, FAULT), the
+  // system runs straight off the adapter and the battery switch is opened so the
+  // cell just sits idle. Registered from next_state so it never glitches on a state
+  // change; ANDed with the raw adapter pin so unplugging reconnects the battery with
+  // only one gate of delay. (Board must still have an ideal diode across the switch.)
+  wire next_charging = (next_state == S_PRE) || (next_state == S_CC) || (next_state == S_CV);
+  reg  bat_off_q;
+  always @(posedge clk) begin
+    if (!rst_n) bat_off_q <= 1'b0;  // reset: battery connected
+    else        bat_off_q <= adapter && !next_charging;
+  end
+  wire bat_off = bat_off_q && uio_in[0];
+
+  // ---------------------------------------------------------------------------
+  // 7. Outputs
   // ---------------------------------------------------------------------------
   assign uo_out[0]   = pwm_q;
   assign uo_out[1]   = charging;             // charging LED
   assign uo_out[2]   = (state == S_DONE);    // done LED
   assign uo_out[3]   = (state == S_FAULT);   // fault LED
   assign uo_out[6:4] = state;                // debug state code
-  assign uo_out[7]   = 1'b0;
+  assign uo_out[7]   = bat_off;              // bypass: disconnect battery from system
 
   assign uio_out = 8'b0;
   assign uio_oe  = 8'b0;
 
   // List all unused inputs to prevent lint warnings
-  wire _unused = &{ena, ui_in[7], uio_in, 1'b0};
+  wire _unused = &{ena, uio_in[7:1], 1'b0};
 
 endmodule
